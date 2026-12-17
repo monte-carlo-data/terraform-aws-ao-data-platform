@@ -591,6 +591,7 @@ variable "helm" {
     checked minimum of helm.chart_version >= 5.2.0; S3 cleanup previews require
     >= 5.3.0, database-disk backup record cleanup requires >= 5.7.0, and
     daily/weekly S3 retention or deletion requires >= 5.8.0.
+    Setting cleanup.delete_timeout_seconds requires >= 6.2.0.
 
     Set chart_version to an exact, already-published version. Pre-release versions
     with a base of 5.2.0 or later are also accepted for backups. Versions based on
@@ -615,7 +616,8 @@ variable "helm" {
     clickhouse.backup.cleanup: optional S3 backup retention after a successful
     backup. Defaults: enabled = false, dry_run = true, retention_policy =
     null, keep_last = 2, keep_days = 0, daily_days = 7,
-    history_days = 30, timeout_seconds = 1800. An omitted or null policy selects
+    history_days = 30, timeout_seconds = 1800, delete_timeout_seconds = null.
+    An omitted or null policy selects
     daily-weekly on charts based on 5.8.0 or later, and count-and-age on older
     charts. An explicitly selected policy is preserved. The count-and-age policy
     remains preview-only and requires a published chart based on 5.3.0 or later. It
@@ -643,10 +645,12 @@ variable "helm" {
     deletion preserves older file versions until the optional
     clickhouse_backup.noncurrent_version_expiration_days setting expires them;
     the backup role cannot permanently delete versions.
-    timeout_seconds must be a whole number of at least 60 for previews. Deletion
-    needs more than 300 + (5 * copies + 1) * 30 seconds remaining before each
-    request, plus time for password revision checks: more than 850 seconds with
-    two copies. Earlier checks also consume time; start with the 1800-second default.
+    timeout_seconds covers all S3 cleanup and must be a whole number of at least
+    60. On charts based on 6.2.0 or later, delete_timeout_seconds sets the wait
+    for one S3 deletion within that time. Set a whole number from 300 to 3600
+    or leave it null to use the chart default (300 seconds). Each deletion
+    needs more than that wait plus (5 * copies + 1) * (30 + 10 * copies) seconds
+    remaining for verification. Allow extra time for earlier checks.
     The Job deadline adds each enabled cleanup timeout to the backup timeout plus
     60 seconds. With the chart's 10800-second backup timeout, which this module
     does not change, a combined cleanup allowance of 3540 seconds reaches the
@@ -820,14 +824,15 @@ variable "helm" {
         image                 = optional(string, null)
         api_password_revision = optional(string, "1")
         cleanup = optional(object({
-          enabled          = optional(bool, false)
-          dry_run          = optional(bool, true)
-          retention_policy = optional(string, null)
-          daily_days       = optional(number, 7)
-          history_days     = optional(number, 30)
-          keep_last        = optional(number, 2)
-          keep_days        = optional(number, 0)
-          timeout_seconds  = optional(number, 1800)
+          enabled                = optional(bool, false)
+          dry_run                = optional(bool, true)
+          retention_policy       = optional(string, null)
+          daily_days             = optional(number, 7)
+          history_days           = optional(number, 30)
+          keep_last              = optional(number, 2)
+          keep_days              = optional(number, 0)
+          timeout_seconds        = optional(number, 1800)
+          delete_timeout_seconds = optional(number, null)
         }), {})
         local_cleanup = optional(object({
           enabled               = optional(bool, false)
@@ -952,6 +957,15 @@ variable "helm" {
       floor(var.helm.clickhouse.backup.cleanup.timeout_seconds) == var.helm.clickhouse.backup.cleanup.timeout_seconds
     )
     error_message = "helm.clickhouse.backup.cleanup.keep_last must be a positive whole number, keep_days a nonnegative whole number, and timeout_seconds a whole number of at least 60."
+  }
+
+  validation {
+    condition = var.helm.clickhouse.backup.cleanup.delete_timeout_seconds == null ? true : (
+      var.helm.clickhouse.backup.cleanup.delete_timeout_seconds >= 300 &&
+      var.helm.clickhouse.backup.cleanup.delete_timeout_seconds <= 3600 &&
+      floor(var.helm.clickhouse.backup.cleanup.delete_timeout_seconds) == var.helm.clickhouse.backup.cleanup.delete_timeout_seconds
+    )
+    error_message = "helm.clickhouse.backup.cleanup.delete_timeout_seconds must be null or a whole number from 300 to 3600."
   }
 
   validation {

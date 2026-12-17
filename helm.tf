@@ -355,6 +355,21 @@ resource "helm_release" "ao_data_platform" {
     }
 
     precondition {
+      condition     = !var.helm.clickhouse.backup.cleanup.enabled || var.helm.clickhouse.backup.cleanup.delete_timeout_seconds == null || local.chart_supports_backup_delete_timeout
+      error_message = "Setting helm.clickhouse.backup.cleanup.delete_timeout_seconds requires a chart based on 6.2.0 or later with deleteTimeoutSeconds support. Omit it to keep the chart default."
+    }
+
+    precondition {
+      condition = (
+        !var.helm.clickhouse.backup.cleanup.enabled ||
+        var.helm.clickhouse.backup.cleanup.dry_run ||
+        local.backup_delete_timeout_seconds <= 300 ||
+        var.helm.clickhouse.backup.cleanup.timeout_seconds > local.backup_delete_required_seconds
+      )
+      error_message = "For ${var.clickhouse_replica_count} ClickHouse copies, helm.clickhouse.backup.cleanup.timeout_seconds must exceed ${local.backup_delete_required_seconds} seconds to cover one S3 deletion and verification. Allow extra time for earlier checks and removal of local records."
+    }
+
+    precondition {
       condition     = !var.helm.clickhouse.backup.local_cleanup.enabled || local.chart_supports_local_backup_cleanup
       error_message = "Database-disk backup record cleanup requires a published helm.chart_version based on 5.7.0 or later containing localCleanup support. Pre-release versions with that base are accepted, but the version check cannot verify their contents."
     }

@@ -728,20 +728,37 @@ These messages follow `Verified completed ... backup ... in S3.` and the Job
 still succeeds because the backup itself completed. A backup failure still
 fails the Job. Check cleanup messages and the report separately from Job status.
 
-`timeout_seconds` must be a whole number of at least 60; that minimum is useful
-for previews. Before sending each deletion, the chart requires more than
-`300 + (5 * copies + 1) * 30` seconds remaining for the deletion and follow-up
-checks, plus time for password revision checks. With two copies, more than 850
-seconds must remain. Earlier checks also consume time, so use the default 1800
-seconds as a starting point for deletion. A short budget
-can pause cleanup without deleting anything. Each enabled cleanup
-timeout is added to the backup timeout and 60 seconds when setting the Job
-deadline. With the chart's 10800-second backup timeout, which this module does
-not change, a combined cleanup allowance of 3540 seconds reaches the next
-four-hour run. Overlapping Jobs are forbidden. If a previous Job is still
-running, the next run can start after it finishes, up to 15 minutes after its
-scheduled time; after that allowance, the missed run is skipped. Choose
-timeouts that leave room before the next scheduled backup.
+**Time for S3 cleanup.** `timeout_seconds` covers all S3 cleanup in one run,
+including checks and any local records removed first. It defaults to 1800 seconds
+and must be a whole number of at least 60. A short timeout can work for a
+preview but leave too little time to start a deletion.
+
+On charts based on **6.2.0 or later**, set `delete_timeout_seconds` to let the
+scheduler wait longer for one S3 backup deletion. Use a whole number from 300
+to 3600 seconds. Omit the setting or use `null` to keep the default 300-second
+wait and retain compatibility with older charts. This wait counts **within**
+`timeout_seconds`.
+It does not extend the Job deadline, change database-disk cleanup, or enable
+deletion. If the wait expires, the backup service may still be deleting files.
+Check the result before retrying.
+
+Before sending each S3 deletion, cleanup needs more than
+`delete wait + (5 * copies + 1) * (30 + 10 * copies)` seconds left to delete
+and verify the result. With two ClickHouse copies, cleanup reserves
+550 seconds for verification. For example, `delete_timeout_seconds = 1800` and
+`timeout_seconds = 2520` leave just under 170 seconds for earlier checks and
+removing any local records before the first deletion. When deletion is on and
+the wait exceeds 300 seconds, Terraform rejects an overall timeout that cannot
+cover one deletion and verification. Allow extra time for earlier work.
+
+The Job deadline includes the chart's 10800-second backup timeout, each enabled
+cleanup's overall timeout, and 60 seconds. Keep the two cleanup timeouts below
+3540 seconds combined so the deadline falls before the next four-hour run. In
+the example above, `local_cleanup.timeout_seconds = 960` gives a combined 3480
+seconds and leaves one minute before the next run for an on-time start. Overlapping Jobs are
+forbidden. If a previous Job is still running, the next run can start after
+it finishes, up to 15 minutes after its scheduled time. After that, the missed
+run is skipped.
 
 The existing count-and-age preview requires a published chart based on 5.3.0 or later containing these
 preview checks. A pre-release build is supported for cleanup only if it contains
@@ -1177,7 +1194,7 @@ To use a StorageClass you manage outside this module, set `clickhouse_storage_cl
 | `storage_class_clickhouse_gp3` | `object` | `{}` (all defaults) | Parameters for the dedicated `clickhouse-gp3` StorageClass this module creates (never modifies the shared `gp3` class). Shape: `{ iops = optional(number, 3000), throughput = optional(number, 125) }`. Defaults to the `gp3` baseline; raise per measured ClickHouse merge load. Validated to `gp3` limits (IOPS 3000–16000, throughput 125–1000 MB/s, throughput ≤ 0.25 × IOPS). Applies only to newly provisioned volumes. |
 | `helm.deploy_charts` | `bool` | `true` | Deploy the `ao-data-platform` chart from Terraform |
 | `helm.chart_registry` | `string` | `null` | OCI registry URL for the `ao-data-platform` chart (e.g. `oci://123456789012.dkr.ecr.us-east-1.amazonaws.com`). Required when `deploy_charts = true`. |
-| `helm.chart_version` | `string` | `null` | Already-published `ao-data-platform` chart version. Required when `deploy_charts = true`. Backups require an exact version with base version >= 5.2.0; count-and-age S3 previews require >= 5.3.0, database-disk record cleanup requires >= 5.7.0, and daily/weekly retention or S3 deletion requires >= 5.8.0. Pre-release versions meeting the same base-version requirements pass the version check, but must contain the relevant feature's code; the check cannot verify their contents. Ranges and incomplete versions are rejected. See [ClickHouse backups](#clickhouse-backups). |
+| `helm.chart_version` | `string` | `null` | Already-published `ao-data-platform` chart version. Required when `deploy_charts = true`. Backups require an exact version with base version >= 5.2.0; count-and-age S3 previews require >= 5.3.0, database-disk record cleanup requires >= 5.7.0, and daily/weekly retention or S3 deletion requires >= 5.8.0. Setting `delete_timeout_seconds` requires >= 6.2.0. Pre-release versions meeting the same base-version requirements pass the version check, but must contain the relevant feature's code; the check cannot verify their contents. Ranges and incomplete versions are rejected. See [ClickHouse backups](#clickhouse-backups). |
 | `helm.install_aws_load_balancer_controller` | `bool` | `true` | Skip if LBC is already installed in the cluster |
 | `helm.install_cert_manager` | `bool` | `true` | Skip if cert-manager is already installed |
 | `helm.install_external_secrets_operator` | `bool` | `true` | Skip if ESO is already installed |
@@ -1195,7 +1212,7 @@ To use a StorageClass you manage outside this module, set `clickhouse_storage_cl
 | `helm.clickhouse.backup.suspend` | `bool` | `false` | Pause new scheduled backup runs while keeping the installation. Running work continues. Persist `true` before maintenance; enabling with the default `false` starts the schedule on the first apply. |
 | `helm.clickhouse.backup.image` | `string` | `null` | Optional image override. Omit to use the chart's tested Altinity image. An override must include a SHA-256 digest; another registry or repository is allowed, and the chart checks that the digest matches its tested image. The module does not build an image. |
 | `helm.clickhouse.backup.api_password_revision` | `string` | `"1"` | Changing this generates a new API password, updates the password and revision together in Secrets Manager, and restarts the ClickHouse pods. Pause backups in a separate apply before changing it. See the rotation steps in [ClickHouse backups](#clickhouse-backups). |
-| `helm.clickhouse.backup.cleanup` | `object` | `{ enabled = false, dry_run = true, retention_policy = null, daily_days = 7, history_days = 30, keep_last = 2, keep_days = 0, timeout_seconds = 1800 }` | Optional S3 backup retention after a verified backup. Omitted or null `retention_policy` selects daily-weekly on charts with base version >= 5.8.0, including pre-releases, and count-and-age on older charts; an explicit policy always takes precedence. Daily-weekly keeps complete daily sets and older weekly sets and requires a supporting chart based on >= 5.8.0. Count-and-age remains preview-only and requires chart >= 5.3.0. Upgrading an implicit preview to >= 5.8.0 changes its policy; review a fresh daily-weekly preview before deletion. Actual deletion requires daily-weekly, explicit `dry_run = false`, and `clickhouse_backup.versioning_enabled = true`. Review the daily-weekly preview first, then change only `dry_run`. Daily days must be a positive integer; history days an integer at least as large. Existing count/age and timeout limits are unchanged. The timeout adds to the backup Job deadline. See [S3 backup cleanup](#clickhouse-backups). |
+| `helm.clickhouse.backup.cleanup` | `object` | `{ enabled = false, dry_run = true, retention_policy = null, daily_days = 7, history_days = 30, keep_last = 2, keep_days = 0, timeout_seconds = 1800, delete_timeout_seconds = null }` | Optional S3 backup retention after a verified backup. Omitted or null `retention_policy` selects daily-weekly on charts with base version >= 5.8.0, including pre-releases, and count-and-age on older charts; an explicit policy always takes precedence. Daily-weekly keeps complete daily sets and older weekly sets and requires a supporting chart based on >= 5.8.0. Count-and-age remains preview-only and requires chart >= 5.3.0. Upgrading an implicit preview to >= 5.8.0 changes its policy; review a fresh daily-weekly preview before deletion. Actual deletion requires daily-weekly, explicit `dry_run = false`, and `clickhouse_backup.versioning_enabled = true`. Review the daily-weekly preview first, then change only `dry_run`. Daily days must be a positive integer; history days an integer at least as large. `timeout_seconds` adds to the backup Job deadline. On charts based on >= 6.2.0, `delete_timeout_seconds` sets the wait for one S3 deletion within that time (300 to 3600 whole seconds). See [S3 backup cleanup](#clickhouse-backups). |
 | `helm.clickhouse.backup.local_cleanup` | `object` | `{ enabled = false, dry_run = true, keep_full_backup_days = 2, timeout_seconds = 1800 }` | Clean up older backup records on each database disk while preserving completed backups in S3. Requires backups enabled and a published chart containing `localCleanup` with base version >= 5.7.0. `keep_full_backup_days` is a whole number >= 2; `timeout_seconds` is a whole number >= 60. Start in preview mode; `dry_run = false` permits local record deletion independently of S3 cleanup. See [Database-disk backup record cleanup](#clickhouse-backups). |
 | `clickhouse_passwords` | `object` (sensitive) | `{}` (all auto-generated) | Passwords for the ClickHouse SQL users. Shape: `{ admin = optional(string), otel = optional(string), monte_carlo = optional(string), schema_owner = optional(string), llm_worker = optional(string), readonly_user = optional(string) }`. Any field left null is auto-generated. Marked `sensitive`, so caller-supplied values are redacted in plan/apply output and CI logs — supply via a `.tfvars` file or `TF_VAR_clickhouse_passwords`. Stored in Secrets Manager and synced into the cluster by ESO; never passed through Helm values. Values remain readable in Terraform state — protect state accordingly. |
 | `helm.opentelemetry_collector.resources` | `object` | `null` | Kubernetes resource requests/limits for the OTel Collector pods. Same shape as `helm.clickhouse.resources`. Omit to use chart defaults. |
