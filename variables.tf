@@ -650,7 +650,9 @@ variable "helm" {
     for one S3 deletion within that time. Set a whole number from 300 to 3600
     or leave it null to use the chart default (300 seconds). Each deletion
     needs more than that wait plus (5 * copies + 1) * (30 + 10 * copies) seconds
-    remaining for verification. Allow extra time for earlier checks.
+    remaining to delete and verify the result. Allow extra time for earlier
+    checks. A longer wait does not speed up deletion. See the README for
+    guidance on choosing the wait.
     The Job deadline adds each enabled cleanup timeout to the backup timeout plus
     60 seconds. With the chart's 10800-second backup timeout, which this module
     does not change, a combined cleanup allowance of 3540 seconds reaches the
@@ -668,9 +670,10 @@ variable "helm" {
     number >= 60. Requires enabled backups and
     a published chart based on 5.7.0 or later containing localCleanup support.
     Pre-release builds with the same base pass the check, but their contents
-    must be verified separately. Start with dry_run = true and review the logs;
-    dry_run = false permits removing eligible database-disk records, not S3 files.
-    This option is independent of cleanup; enabling it never enables S3 deletion.
+    must be verified separately. Start with dry_run = true and review the logs.
+    Use Altinity 2.8.4 before setting dry_run = false. On 2.8.1 and 2.8.2 a
+    failed S3 listing during local deletion can remove a retained backup's data.
+    This option is independent of S3 cleanup.
     Both cleanup timeouts add to the scheduled Job deadline when enabled.
     Cleanup errors log "Backup local cleanup stopped:" without failing an already
     completed backup Job. Check the cleanup logs, not just Job status. Do not run

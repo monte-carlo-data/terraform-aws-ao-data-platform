@@ -2555,6 +2555,39 @@ run "cleanup_rejects_delete_timeout_on_older_chart" {
   expect_failures = [helm_release.ao_data_platform]
 }
 
+run "cleanup_rejects_delete_timeout_on_older_major_chart" {
+  command = plan
+  variables {
+    clickhouse_backup     = { bucket_name = "test-clickhouse-backups" }
+    clickhouse_domain     = "clickhouse.example.com"
+    otel_collector_domain = "otel.example.com"
+    helm = {
+      chart_registry = "oci://registry-1.docker.io/montecarlodata"
+      chart_version  = "5.8.0"
+      clickhouse     = { backup = { enabled = true, cleanup = { enabled = true, delete_timeout_seconds = 900 } } }
+    }
+  }
+  expect_failures = [helm_release.ao_data_platform]
+}
+
+run "cleanup_accepts_delete_timeout_on_next_major_chart" {
+  command = plan
+  variables {
+    clickhouse_backup     = { bucket_name = "test-clickhouse-backups" }
+    clickhouse_domain     = "clickhouse.example.com"
+    otel_collector_domain = "otel.example.com"
+    helm = {
+      chart_registry = "oci://registry-1.docker.io/montecarlodata"
+      chart_version  = "7.0.0"
+      clickhouse     = { backup = { enabled = true, cleanup = { enabled = true, delete_timeout_seconds = 900 } } }
+    }
+  }
+  assert {
+    condition     = yamldecode(helm_release.ao_data_platform[0].values[0]).clickhouse.backup.cleanup.deleteTimeoutSeconds == 900
+    error_message = "A newer major chart version with a lower minor version should still receive the configured wait."
+  }
+}
+
 run "cleanup_preview_accepts_maximum_delete_timeout_on_supported_prerelease" {
   command = plan
   variables {
@@ -2595,6 +2628,21 @@ run "cleanup_accepts_explicit_default_delete_timeout_with_short_overall_timeout"
   }
 }
 
+run "cleanup_rejects_delete_timeout_just_over_300_without_time_for_verification" {
+  command = plan
+  variables {
+    clickhouse_backup     = { bucket_name = "test-clickhouse-backups", versioning_enabled = true }
+    clickhouse_domain     = "clickhouse.example.com"
+    otel_collector_domain = "otel.example.com"
+    helm = {
+      chart_registry = "oci://registry-1.docker.io/montecarlodata"
+      chart_version  = "6.2.0"
+      clickhouse     = { backup = { enabled = true, cleanup = { enabled = true, dry_run = false, timeout_seconds = 60, delete_timeout_seconds = 301 } } }
+    }
+  }
+  expect_failures = [helm_release.ao_data_platform]
+}
+
 # Two copies need 550 seconds for verification. The chart requires strictly
 # more than 1800 + 550 seconds before it can start a deletion.
 run "cleanup_rejects_delete_timeout_without_time_for_verification" {
@@ -2609,6 +2657,55 @@ run "cleanup_rejects_delete_timeout_without_time_for_verification" {
       chart_registry = "oci://registry-1.docker.io/montecarlodata"
       chart_version  = "6.2.0"
       clickhouse     = { backup = { enabled = true, cleanup = { enabled = true, dry_run = false, timeout_seconds = 2350, delete_timeout_seconds = 1800 } } }
+    }
+  }
+  expect_failures = [helm_release.ao_data_platform]
+}
+
+run "cleanup_accepts_delete_timeout_one_second_over_verification" {
+  command = plan
+  variables {
+    clickhouse_backup             = { bucket_name = "test-clickhouse-backups", versioning_enabled = true }
+    clickhouse_domain             = "clickhouse.example.com"
+    otel_collector_domain         = "otel.example.com"
+    clickhouse_replica_count      = 2
+    clickhouse_availability_zones = ["us-east-1a", "us-east-1b"]
+    helm = {
+      chart_registry = "oci://registry-1.docker.io/montecarlodata"
+      chart_version  = "6.2.0"
+      clickhouse     = { backup = { enabled = true, cleanup = { enabled = true, dry_run = false, timeout_seconds = 2351, delete_timeout_seconds = 1800 } } }
+    }
+  }
+}
+
+# The default one-copy installation needs 240 seconds for verification.
+run "cleanup_one_copy_accepts_delete_timeout_one_second_over_verification" {
+  command = plan
+  variables {
+    clickhouse_backup     = { bucket_name = "test-clickhouse-backups", versioning_enabled = true }
+    clickhouse_domain     = "clickhouse.example.com"
+    otel_collector_domain = "otel.example.com"
+    helm = {
+      chart_registry = "oci://registry-1.docker.io/montecarlodata"
+      chart_version  = "6.2.0"
+      clickhouse     = { backup = { enabled = true, cleanup = { enabled = true, dry_run = false, timeout_seconds = 2041, delete_timeout_seconds = 1800 } } }
+    }
+  }
+}
+
+# Three copies need 960 seconds for verification, so exactly 2760 is too short.
+run "cleanup_three_copies_reject_delete_timeout_without_time_for_verification" {
+  command = plan
+  variables {
+    clickhouse_backup             = { bucket_name = "test-clickhouse-backups", versioning_enabled = true }
+    clickhouse_domain             = "clickhouse.example.com"
+    otel_collector_domain         = "otel.example.com"
+    clickhouse_replica_count      = 3
+    clickhouse_availability_zones = ["us-east-1a", "us-east-1b", "us-east-1c"]
+    helm = {
+      chart_registry = "oci://registry-1.docker.io/montecarlodata"
+      chart_version  = "6.2.0"
+      clickhouse     = { backup = { enabled = true, cleanup = { enabled = true, dry_run = false, timeout_seconds = 2760, delete_timeout_seconds = 1800 } } }
     }
   }
   expect_failures = [helm_release.ao_data_platform]

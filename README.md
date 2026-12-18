@@ -733,23 +733,55 @@ including checks and any local records removed first. It defaults to 1800 second
 and must be a whole number of at least 60. A short timeout can work for a
 preview but leave too little time to start a deletion.
 
-On charts based on **6.2.0 or later**, set `delete_timeout_seconds` to let the
-scheduler wait longer for one S3 backup deletion. Use a whole number from 300
-to 3600 seconds. Omit the setting or use `null` to keep the default 300-second
-wait and retain compatibility with older charts. This wait counts **within**
-`timeout_seconds`.
-It does not extend the Job deadline, change database-disk cleanup, or enable
-deletion. If the wait expires, the backup service may still be deleting files.
-Check the result before retrying.
+On charts based on **6.2.0 or later**, `delete_timeout_seconds` controls how
+long the scheduler waits for **one** S3 backup deletion. Use a whole number
+from 300 to 3600 seconds. Omit it or use `null` to keep the default of 300
+seconds and support older charts. The wait counts **within** `timeout_seconds`.
+Increasing it does not speed up deletion, extend the Job deadline, change
+database-disk cleanup or enable deletion.
+
+For large backups, use a chart that supports Altinity **2.8.4** to delete S3
+objects in batches. Charts 6.2.0 through 6.6.x default to 2.8.2, which deletes
+one object at a time. Altinity measured about 220 seconds per 10,000 objects
+at that speed, or roughly 160,000 objects in an hour. Actual times vary.
+The chart accepts only tested images. An explicit `helm.clickhouse.backup.image`
+stays in effect when you upgrade the chart.
+<https://github.com/Altinity/clickhouse-backup/releases/tag/v2.8.4>
+
+**Choose the wait from a measured full-backup deletion.** Include the oldest
+backup format you still use. Backups written before chart 6.2.0 store tracking
+files separately and can take much longer to delete. Set the wait above the
+longest completed deletion, with room for growth and slower runs. Keep S3
+cleanup in preview if that wait and the checks below cannot fit between
+scheduled backups. See the chart's instructions for measuring the first
+deletion and checking time limits.
+<https://github.com/monte-carlo-data/helm-ao-data-platform/blob/main/docs/backup-cleanup.md#measure-the-first-deletion>
+<https://github.com/monte-carlo-data/helm-ao-data-platform/blob/main/docs/backup-cleanup.md#deletion-time-limits>
+
+If the wait expires, the report can show `response_status: "unknown"` while the
+service continues deleting. Set `helm.clickhouse.backup.suspend = true` and
+apply the pause before the next scheduled run. Do not resend the deletion.
+Check that the exact `delete remote` action succeeded and the backup is absent
+from every copy's remote list before resuming. Investigate failed or cancelled
+actions.
 
 Before sending each S3 deletion, cleanup needs more than
 `delete wait + (5 * copies + 1) * (30 + 10 * copies)` seconds left to delete
 and verify the result. With two ClickHouse copies, cleanup reserves
-550 seconds for verification. For example, `delete_timeout_seconds = 1800` and
-`timeout_seconds = 2520` leave just under 170 seconds for earlier checks and
-removing any local records before the first deletion. When deletion is on and
+550 seconds for verification. With the default 300-second wait, which charts
+before 6.2.0 always use, more than 850 seconds must remain. When deletion is on and
 the wait exceeds 300 seconds, Terraform rejects an overall timeout that cannot
-cover one deletion and verification. Allow extra time for earlier work.
+cover one deletion and verification.
+
+**Example calculation only.** With two copies, `delete_timeout_seconds = 1800`
+and `timeout_seconds = 2520`, each deletion needs more than 2350 seconds left.
+The scheduler reserves the full wait before each request. A second deletion
+can start only if all earlier checks, local removals and the first deletion
+together take less than 170 seconds. For large backups, expect about one
+deletion per run. A successful backup Job can still report `time_limit`.
+Check `deleted_count` on each run. If cleanup repeatedly runs out of time with
+zero verified removals, allow more total time for S3 cleanup. When clearing
+many old backups, allow enough time for several deletions per run if possible.
 
 The Job deadline includes the chart's 10800-second backup timeout, each enabled
 cleanup's overall timeout, and 60 seconds. Keep the two cleanup timeouts below
@@ -775,6 +807,13 @@ with successful full backups. Older records are considered for removal only
 after checking that their backups exist in S3. The default keeps two successful
 backup days, not a fixed 48-hour window: missed days do not reduce the protected
 history, and extra full backups on one date do not count as extra days.
+
+**Use Altinity 2.8.4 before enabling database-disk deletion.** With 2.8.1
+or 2.8.2, a failed S3 listing during local deletion can remove the data of a
+retained backup even though its S3 catalog entry still looks complete. Version
+2.8.4 stops the deletion on a listing error. If you keep either older image,
+including a mirror, set `local_cleanup.dry_run = true` before upgrading.
+Keep it in preview until every copy runs the fixed image.
 
 ```hcl
 # Inside helm.clickhouse.backup, alongside enabled = true:
@@ -1213,7 +1252,7 @@ To use a StorageClass you manage outside this module, set `clickhouse_storage_cl
 | `helm.clickhouse.backup.image` | `string` | `null` | Optional image override. Omit to use the chart's tested Altinity image. An override must include a SHA-256 digest; another registry or repository is allowed, and the chart checks that the digest matches its tested image. The module does not build an image. |
 | `helm.clickhouse.backup.api_password_revision` | `string` | `"1"` | Changing this generates a new API password, updates the password and revision together in Secrets Manager, and restarts the ClickHouse pods. Pause backups in a separate apply before changing it. See the rotation steps in [ClickHouse backups](#clickhouse-backups). |
 | `helm.clickhouse.backup.cleanup` | `object` | `{ enabled = false, dry_run = true, retention_policy = null, daily_days = 7, history_days = 30, keep_last = 2, keep_days = 0, timeout_seconds = 1800, delete_timeout_seconds = null }` | Optional S3 backup retention after a verified backup. Omitted or null `retention_policy` selects daily-weekly on charts with base version >= 5.8.0, including pre-releases, and count-and-age on older charts; an explicit policy always takes precedence. Daily-weekly keeps complete daily sets and older weekly sets and requires a supporting chart based on >= 5.8.0. Count-and-age remains preview-only and requires chart >= 5.3.0. Upgrading an implicit preview to >= 5.8.0 changes its policy; review a fresh daily-weekly preview before deletion. Actual deletion requires daily-weekly, explicit `dry_run = false`, and `clickhouse_backup.versioning_enabled = true`. Review the daily-weekly preview first, then change only `dry_run`. Daily days must be a positive integer; history days an integer at least as large. `timeout_seconds` adds to the backup Job deadline. On charts based on >= 6.2.0, `delete_timeout_seconds` sets the wait for one S3 deletion within that time (300 to 3600 whole seconds). See [S3 backup cleanup](#clickhouse-backups). |
-| `helm.clickhouse.backup.local_cleanup` | `object` | `{ enabled = false, dry_run = true, keep_full_backup_days = 2, timeout_seconds = 1800 }` | Clean up older backup records on each database disk while preserving completed backups in S3. Requires backups enabled and a published chart containing `localCleanup` with base version >= 5.7.0. `keep_full_backup_days` is a whole number >= 2; `timeout_seconds` is a whole number >= 60. Start in preview mode; `dry_run = false` permits local record deletion independently of S3 cleanup. See [Database-disk backup record cleanup](#clickhouse-backups). |
+| `helm.clickhouse.backup.local_cleanup` | `object` | `{ enabled = false, dry_run = true, keep_full_backup_days = 2, timeout_seconds = 1800 }` | Clean up older backup records on each database disk while preserving completed backups in S3. Requires backups enabled and a published chart containing `localCleanup` with base version >= 5.7.0. `keep_full_backup_days` is a whole number >= 2; `timeout_seconds` is a whole number >= 60. Start in preview mode. Use Altinity 2.8.4 before setting `dry_run = false` to permit local record deletion independently of S3 cleanup. See [Database-disk backup record cleanup](#clickhouse-backups). |
 | `clickhouse_passwords` | `object` (sensitive) | `{}` (all auto-generated) | Passwords for the ClickHouse SQL users. Shape: `{ admin = optional(string), otel = optional(string), monte_carlo = optional(string), schema_owner = optional(string), llm_worker = optional(string), readonly_user = optional(string) }`. Any field left null is auto-generated. Marked `sensitive`, so caller-supplied values are redacted in plan/apply output and CI logs — supply via a `.tfvars` file or `TF_VAR_clickhouse_passwords`. Stored in Secrets Manager and synced into the cluster by ESO; never passed through Helm values. Values remain readable in Terraform state — protect state accordingly. |
 | `helm.opentelemetry_collector.resources` | `object` | `null` | Kubernetes resource requests/limits for the OTel Collector pods. Same shape as `helm.clickhouse.resources`. Omit to use chart defaults. |
 | `helm.opentelemetry_collector.replica_count` | `number` | `null` | Optional override for the OTel Collector replica count. `null` (default) lets the chart control it. **`0` is not honored by the chart** — its collector template treats `0` as unset and deploys the default count; to stop ingest for a maintenance window, act upstream (deny consumption on the SQS queues feeding the awss3 receivers, or pause OTLP senders). Non-zero overrides work as expected. |
