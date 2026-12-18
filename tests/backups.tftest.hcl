@@ -1888,6 +1888,24 @@ run "cleanup_rejects_fractional_timeout" {
   expect_failures = [var.helm]
 }
 
+run "cleanup_rejects_delete_timeout_below_minimum" {
+  command = plan
+  variables { helm = { deploy_charts = false, clickhouse = { backup = { cleanup = { delete_timeout_seconds = 299 } } } } }
+  expect_failures = [var.helm]
+}
+
+run "cleanup_rejects_delete_timeout_above_maximum" {
+  command = plan
+  variables { helm = { deploy_charts = false, clickhouse = { backup = { cleanup = { delete_timeout_seconds = 3601 } } } } }
+  expect_failures = [var.helm]
+}
+
+run "cleanup_rejects_fractional_delete_timeout" {
+  command = plan
+  variables { helm = { deploy_charts = false, clickhouse = { backup = { cleanup = { delete_timeout_seconds = 300.5 } } } } }
+  expect_failures = [var.helm]
+}
+
 run "cleanup_accepts_retention_and_timeout_minimums" {
   command = plan
   variables {
@@ -2489,7 +2507,7 @@ run "null_policy_defaults_to_daily_weekly_preview_on_new_chart" {
     helm = {
       chart_registry = "oci://registry-1.docker.io/montecarlodata"
       chart_version  = "5.8.0"
-      clickhouse     = { backup = { enabled = true, cleanup = { enabled = true, retention_policy = null } } }
+      clickhouse     = { backup = { enabled = true, cleanup = { enabled = true, retention_policy = null, delete_timeout_seconds = null } } }
     }
   }
   assert {
@@ -2519,6 +2537,207 @@ run "omitted_policy_allows_daily_weekly_deletion_with_versioning" {
   assert {
     condition     = !can(yamldecode(helm_release.ao_data_platform[0].values[0]).clickhouse.backup.localCleanup)
     error_message = "S3 cleanup must not enable database-disk cleanup."
+  }
+}
+
+run "cleanup_rejects_delete_timeout_on_older_chart" {
+  command = plan
+  variables {
+    clickhouse_backup     = { bucket_name = "test-clickhouse-backups" }
+    clickhouse_domain     = "clickhouse.example.com"
+    otel_collector_domain = "otel.example.com"
+    helm = {
+      chart_registry = "oci://registry-1.docker.io/montecarlodata"
+      chart_version  = "6.1.9"
+      clickhouse     = { backup = { enabled = true, cleanup = { enabled = true, delete_timeout_seconds = 900 } } }
+    }
+  }
+  expect_failures = [helm_release.ao_data_platform]
+}
+
+run "cleanup_rejects_delete_timeout_on_older_major_chart" {
+  command = plan
+  variables {
+    clickhouse_backup     = { bucket_name = "test-clickhouse-backups" }
+    clickhouse_domain     = "clickhouse.example.com"
+    otel_collector_domain = "otel.example.com"
+    helm = {
+      chart_registry = "oci://registry-1.docker.io/montecarlodata"
+      chart_version  = "5.8.0"
+      clickhouse     = { backup = { enabled = true, cleanup = { enabled = true, delete_timeout_seconds = 900 } } }
+    }
+  }
+  expect_failures = [helm_release.ao_data_platform]
+}
+
+run "cleanup_accepts_delete_timeout_on_next_major_chart" {
+  command = plan
+  variables {
+    clickhouse_backup     = { bucket_name = "test-clickhouse-backups" }
+    clickhouse_domain     = "clickhouse.example.com"
+    otel_collector_domain = "otel.example.com"
+    helm = {
+      chart_registry = "oci://registry-1.docker.io/montecarlodata"
+      chart_version  = "7.0.0"
+      clickhouse     = { backup = { enabled = true, cleanup = { enabled = true, delete_timeout_seconds = 900 } } }
+    }
+  }
+  assert {
+    condition     = yamldecode(helm_release.ao_data_platform[0].values[0]).clickhouse.backup.cleanup.deleteTimeoutSeconds == 900
+    error_message = "A newer major chart version with a lower minor version should still receive the configured wait."
+  }
+}
+
+run "cleanup_preview_accepts_maximum_delete_timeout_on_supported_prerelease" {
+  command = plan
+  variables {
+    clickhouse_backup     = { bucket_name = "test-clickhouse-backups" }
+    clickhouse_domain     = "clickhouse.example.com"
+    otel_collector_domain = "otel.example.com"
+    helm = {
+      chart_registry = "oci://registry-1.docker.io/montecarlodata"
+      chart_version  = "6.2.0-dev.g0123456789abcdef"
+      clickhouse     = { backup = { enabled = true, cleanup = { enabled = true, delete_timeout_seconds = 3600 } } }
+    }
+  }
+  assert {
+    condition = (
+      yamldecode(helm_release.ao_data_platform[0].values[0]).clickhouse.backup.cleanup.deleteTimeoutSeconds == 3600 &&
+      yamldecode(helm_release.ao_data_platform[0].values[0]).clickhouse.backup.cleanup.timeoutSeconds == 1800 &&
+      yamldecode(helm_release.ao_data_platform[0].values[0]).clickhouse.backup.cleanup.dryRun
+    )
+    error_message = "The S3 deletion wait must leave the cleanup preview and its overall timeout unchanged."
+  }
+}
+
+run "cleanup_accepts_explicit_default_delete_timeout_with_short_overall_timeout" {
+  command = plan
+  variables {
+    clickhouse_backup     = { bucket_name = "test-clickhouse-backups", versioning_enabled = true }
+    clickhouse_domain     = "clickhouse.example.com"
+    otel_collector_domain = "otel.example.com"
+    helm = {
+      chart_registry = "oci://registry-1.docker.io/montecarlodata"
+      chart_version  = "6.2.0"
+      clickhouse     = { backup = { enabled = true, cleanup = { enabled = true, dry_run = false, timeout_seconds = 60, delete_timeout_seconds = 300 } } }
+    }
+  }
+  assert {
+    condition     = yamldecode(helm_release.ao_data_platform[0].values[0]).clickhouse.backup.cleanup.deleteTimeoutSeconds == 300
+    error_message = "As in the chart, the additional time check applies only to waits over 300 seconds."
+  }
+}
+
+run "cleanup_rejects_delete_timeout_just_over_300_without_time_for_verification" {
+  command = plan
+  variables {
+    clickhouse_backup     = { bucket_name = "test-clickhouse-backups", versioning_enabled = true }
+    clickhouse_domain     = "clickhouse.example.com"
+    otel_collector_domain = "otel.example.com"
+    helm = {
+      chart_registry = "oci://registry-1.docker.io/montecarlodata"
+      chart_version  = "6.2.0"
+      clickhouse     = { backup = { enabled = true, cleanup = { enabled = true, dry_run = false, timeout_seconds = 60, delete_timeout_seconds = 301 } } }
+    }
+  }
+  expect_failures = [helm_release.ao_data_platform]
+}
+
+# Two copies need 550 seconds for verification. The chart requires strictly
+# more than 1800 + 550 seconds before it can start a deletion.
+run "cleanup_rejects_delete_timeout_without_time_for_verification" {
+  command = plan
+  variables {
+    clickhouse_backup             = { bucket_name = "test-clickhouse-backups", versioning_enabled = true }
+    clickhouse_domain             = "clickhouse.example.com"
+    otel_collector_domain         = "otel.example.com"
+    clickhouse_replica_count      = 2
+    clickhouse_availability_zones = ["us-east-1a", "us-east-1b"]
+    helm = {
+      chart_registry = "oci://registry-1.docker.io/montecarlodata"
+      chart_version  = "6.2.0"
+      clickhouse     = { backup = { enabled = true, cleanup = { enabled = true, dry_run = false, timeout_seconds = 2350, delete_timeout_seconds = 1800 } } }
+    }
+  }
+  expect_failures = [helm_release.ao_data_platform]
+}
+
+run "cleanup_accepts_delete_timeout_one_second_over_verification" {
+  command = plan
+  variables {
+    clickhouse_backup             = { bucket_name = "test-clickhouse-backups", versioning_enabled = true }
+    clickhouse_domain             = "clickhouse.example.com"
+    otel_collector_domain         = "otel.example.com"
+    clickhouse_replica_count      = 2
+    clickhouse_availability_zones = ["us-east-1a", "us-east-1b"]
+    helm = {
+      chart_registry = "oci://registry-1.docker.io/montecarlodata"
+      chart_version  = "6.2.0"
+      clickhouse     = { backup = { enabled = true, cleanup = { enabled = true, dry_run = false, timeout_seconds = 2351, delete_timeout_seconds = 1800 } } }
+    }
+  }
+}
+
+# The default one-copy installation needs 240 seconds for verification.
+run "cleanup_one_copy_accepts_delete_timeout_one_second_over_verification" {
+  command = plan
+  variables {
+    clickhouse_backup     = { bucket_name = "test-clickhouse-backups", versioning_enabled = true }
+    clickhouse_domain     = "clickhouse.example.com"
+    otel_collector_domain = "otel.example.com"
+    helm = {
+      chart_registry = "oci://registry-1.docker.io/montecarlodata"
+      chart_version  = "6.2.0"
+      clickhouse     = { backup = { enabled = true, cleanup = { enabled = true, dry_run = false, timeout_seconds = 2041, delete_timeout_seconds = 1800 } } }
+    }
+  }
+}
+
+# Three copies need 960 seconds for verification, so exactly 2760 is too short.
+run "cleanup_three_copies_reject_delete_timeout_without_time_for_verification" {
+  command = plan
+  variables {
+    clickhouse_backup             = { bucket_name = "test-clickhouse-backups", versioning_enabled = true }
+    clickhouse_domain             = "clickhouse.example.com"
+    otel_collector_domain         = "otel.example.com"
+    clickhouse_replica_count      = 3
+    clickhouse_availability_zones = ["us-east-1a", "us-east-1b", "us-east-1c"]
+    helm = {
+      chart_registry = "oci://registry-1.docker.io/montecarlodata"
+      chart_version  = "6.2.0"
+      clickhouse     = { backup = { enabled = true, cleanup = { enabled = true, dry_run = false, timeout_seconds = 2760, delete_timeout_seconds = 1800 } } }
+    }
+  }
+  expect_failures = [helm_release.ao_data_platform]
+}
+
+run "cleanup_passes_longer_delete_timeout_only_to_s3" {
+  command = plan
+  variables {
+    clickhouse_backup             = { bucket_name = "test-clickhouse-backups", versioning_enabled = true }
+    clickhouse_domain             = "clickhouse.example.com"
+    otel_collector_domain         = "otel.example.com"
+    clickhouse_replica_count      = 2
+    clickhouse_availability_zones = ["us-east-1a", "us-east-1b"]
+    helm = {
+      chart_registry = "oci://registry-1.docker.io/montecarlodata"
+      chart_version  = "6.2.0"
+      clickhouse = { backup = {
+        enabled       = true
+        cleanup       = { enabled = true, dry_run = false, timeout_seconds = 2520, delete_timeout_seconds = 1800 }
+        local_cleanup = { enabled = true, timeout_seconds = 960 }
+      } }
+    }
+  }
+  assert {
+    condition = (
+      yamldecode(helm_release.ao_data_platform[0].values[0]).clickhouse.backup.cleanup.deleteTimeoutSeconds == 1800 &&
+      yamldecode(helm_release.ao_data_platform[0].values[0]).clickhouse.backup.cleanup.timeoutSeconds == 2520 &&
+      jsonencode(yamldecode(helm_release.ao_data_platform[0].values[0]).clickhouse.backup.localCleanup) == jsonencode({
+        enabled = true, dryRun = true, keepFullBackupDays = 2, timeoutSeconds = 960
+      })
+    )
+    error_message = "Only S3 cleanup should receive the numeric wait for one deletion."
   }
 }
 

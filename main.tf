@@ -255,10 +255,17 @@ locals {
   # fail the minimum-version check when a gated feature is enabled.
   chart_version_parts = try([for component in regex("^v?([0-9]+)\\.([0-9]+)\\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$", var.helm.chart_version) : tonumber(component)], [0, 0])
 
-  chart_supports_scheduled_backups    = local.chart_version_parts[0] > 5 || (local.chart_version_parts[0] == 5 && local.chart_version_parts[1] >= 2)
-  chart_supports_backup_cleanup       = local.chart_version_parts[0] > 5 || (local.chart_version_parts[0] == 5 && local.chart_version_parts[1] >= 3)
-  chart_supports_local_backup_cleanup = local.chart_version_parts[0] > 5 || (local.chart_version_parts[0] == 5 && local.chart_version_parts[1] >= 7)
-  chart_supports_backup_set_retention = local.chart_version_parts[0] > 5 || (local.chart_version_parts[0] == 5 && local.chart_version_parts[1] >= 8)
+  chart_supports_scheduled_backups     = local.chart_version_parts[0] > 5 || (local.chart_version_parts[0] == 5 && local.chart_version_parts[1] >= 2)
+  chart_supports_backup_cleanup        = local.chart_version_parts[0] > 5 || (local.chart_version_parts[0] == 5 && local.chart_version_parts[1] >= 3)
+  chart_supports_local_backup_cleanup  = local.chart_version_parts[0] > 5 || (local.chart_version_parts[0] == 5 && local.chart_version_parts[1] >= 7)
+  chart_supports_backup_set_retention  = local.chart_version_parts[0] > 5 || (local.chart_version_parts[0] == 5 && local.chart_version_parts[1] >= 8)
+  chart_supports_backup_delete_timeout = local.chart_version_parts[0] > 6 || (local.chart_version_parts[0] == 6 && local.chart_version_parts[1] >= 2)
+
+  # Match the chart's _backup.tpl check for longer S3 deletions. Reserve five
+  # reads per copy plus one spare, including password checks on all copies.
+  backup_delete_timeout_seconds      = coalesce(var.helm.clickhouse.backup.cleanup.delete_timeout_seconds, 300)
+  backup_delete_verification_seconds = (5 * var.clickhouse_replica_count + 1) * (30 + 10 * var.clickhouse_replica_count)
+  backup_delete_required_seconds     = local.backup_delete_timeout_seconds + local.backup_delete_verification_seconds
 
   # Follow the chart's current policy unless the caller chooses one explicitly.
   # Older charts support only count-and-age previews.
@@ -281,6 +288,8 @@ locals {
       } : {}, local.helm_clickhouse_backup_retention_policy == "daily-weekly" ? {
       dailyDays   = var.helm.clickhouse.backup.cleanup.daily_days
       historyDays = var.helm.clickhouse.backup.cleanup.history_days
+      } : {}, var.helm.clickhouse.backup.cleanup.delete_timeout_seconds != null ? {
+      deleteTimeoutSeconds = var.helm.clickhouse.backup.cleanup.delete_timeout_seconds
     } : {})
   } : {}
   helm_clickhouse_backup_local_cleanup = var.helm.clickhouse.backup.local_cleanup.enabled ? {
